@@ -32,19 +32,21 @@ var SEP_DIST_SQ   = SEP_DIST * SEP_DIST;
 var MOUSE_R_SQ    = MOUSE_R * MOUSE_R;
 
 // ─── Pre-compute splat kernel ─────────────────────────────
-var splatOffsets = [];
-var splatFalloffs = [];
+// Offsets stored as (dx, dy) pairs; deltas computed per-sim since they depend on dRows
+var _splatDx = [];
+var _splatDy = [];
+var _splatFalloffs = [];
 for (var dy = -SPLAT_RADIUS; dy <= SPLAT_RADIUS; dy++) {
     for (var dx = -SPLAT_RADIUS; dx <= SPLAT_RADIUS; dx++) {
         var dd = Math.sqrt(dx * dx + dy * dy);
         if (dd <= SPLAT_RADIUS) {
-            var falloff = 1 - dd / SPLAT_RADIUS;
-            splatOffsets.push(dx, dy);
-            splatFalloffs.push(falloff * falloff);
+            _splatDx.push(dx);
+            _splatDy.push(dy);
+            _splatFalloffs.push((1 - dd / SPLAT_RADIUS) * (1 - dd / SPLAT_RADIUS));
         }
     }
 }
-var splatLen = splatFalloffs.length;
+var splatLen = _splatFalloffs.length;
 
 // ─── Flat grid spatial hash ───────────────────────────────
 // Uses counting sort: count per cell → prefix sum → scatter boids into flat array.
@@ -96,13 +98,22 @@ function createSimulation(config) {
     var dirtyCells = new Int32Array(dCols * dRows);
     var dirtyCount = 0;
 
+    // Pre-compute splat index deltas for this grid stride
+    var splatDeltas = new Int32Array(splatLen);
+    var splatFalloffs = new Float32Array(splatLen);
+    for (var s = 0; s < splatLen; s++) {
+        splatDeltas[s] = _splatDx[s] * dRows + _splatDy[s];
+        splatFalloffs[s] = _splatFalloffs[s];
+    }
+
     function step(mouseX, mouseY, mouseAttract) {
         // Rebuild spatial hash via counting sort
         // 1. Count boids per cell
         for (var g = 0; g < gTotal; g++) cellCount[g] = 0;
+        var invPerc = 1 / PERCEPTION;
         for (var i = 0; i < N; i++) {
-            var cx = (Math.floor(bx[i] / PERCEPTION) + gOffX) | 0;
-            var cy = (Math.floor(by[i] / PERCEPTION) + gOffY) | 0;
+            var cx = ((bx[i] * invPerc | 0) - (bx[i] < 0 ? 1 : 0) + gOffX);
+            var cy = ((by[i] * invPerc | 0) - (by[i] < 0 ? 1 : 0) + gOffY);
             var ci = cx * gRows + cy;
             boidCell[i] = ci;
             cellCount[ci]++;
@@ -130,8 +141,8 @@ function createSimulation(config) {
             var cxx = 0, cyy = 0, cc = 0;
 
             // Query neighbors from grid
-            var qcx = (Math.floor(px / PERCEPTION) + gOffX) | 0;
-            var qcy = (Math.floor(py / PERCEPTION) + gOffY) | 0;
+            var qcx = (px * invPerc | 0) - (px < 0 ? 1 : 0) + gOffX;
+            var qcy = (py * invPerc | 0) - (py < 0 ? 1 : 0) + gOffY;
             for (var gdy = -1; gdy <= 1; gdy++) {
                 for (var gdx = -1; gdx <= 1; gdx++) {
                     var gi = (qcx + gdx) * gRows + (qcy + gdy);
@@ -251,7 +262,7 @@ function createSimulation(config) {
             var gy = Math.round(by[i]);
             var baseIdx = (gx + dOffX) * dRows + (gy + dOffY);
             for (var s = 0; s < splatLen; s++) {
-                var idx = baseIdx + splatOffsets[s * 2] * dRows + splatOffsets[s * 2 + 1];
+                var idx = baseIdx + splatDeltas[s];
                 if (densityGrid[idx] === 0) {
                     dirtyCells[dirtyCount++] = idx;
                 }
