@@ -16,7 +16,7 @@
 
 // ─── Tuning ─────────────────────────────────────────────
 const FONT_SIZE    = 10;
-const BOID_DENSITY = 0.022;    // boids per grid cell
+const BOID_DENSITY = 2.2;    // boids per grid cell
 const PERCEPTION   = 7;        // neighbor search radius (cells)
 const SEP_DIST     = 2.5;      // separation threshold
 const MAX_SPEED    = 0.25;     // cells per frame
@@ -124,6 +124,7 @@ const tm = textmode.create({
 let boids = [];
 let hash  = new SpatialHash(PERCEPTION);
 let mouseAttract = true;
+let smoothFps = 60;
 
 function spawn() {
     const n = Math.floor(tm.grid.cols * tm.grid.rows * BOID_DENSITY);
@@ -351,6 +352,21 @@ tm.draw(() => {
         tm.charColor(r, g, bl);
         tm.cellColor(bg[0], bg[1], bg[2]);
         tm.charRotation(deg);
+        tm.point();
+        tm.pop();
+    }
+
+    // ── FPS counter (top-left) ──
+    const dt = tm.deltaTime();
+    if (dt > 0) smoothFps += (1000 / dt - smoothFps) * 0.05;
+    const fps = Math.round(smoothFps);
+    const label = `${fps} fps`;
+    for (let c = 0; c < label.length; c++) {
+        tm.push();
+        tm.translate(-hc + 1 + c, -hr + 1, 0);
+        tm.char(label[c]);
+        tm.charColor(60, 60, 80);
+        tm.charRotation(0);
         tm.point();
         tm.pop();
     }
