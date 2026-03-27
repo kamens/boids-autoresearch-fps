@@ -64,4 +64,17 @@ Internal implementation can change freely, but these signatures are frozen:
 
 ## What's Been Tried
 
-(updated by the agent as experiments run)
+### Big wins (keep)
+- **SoA layout** (Float64Array per field) — 77% improvement
+- **Flat density grid** (Float32Array + dirty list replacing Map) — 29%
+- **Counting-sort spatial hash** (flat Int32Array grid replacing Map) — 22%, heap 24→4MB
+- **Cache-friendly sorted neighbor arrays** (sorted copies in grid order) — 48%, biggest single win
+- **Eliminate sqrt in separation** (1/distSq weighting, direction preserved after normalization) — 17%
+
+### Dead ends (discard)
+- **Manhattan pre-filter** in inner loop — 27% slower, branch misprediction kills it
+- **Float32Array for boid data** — 8% slower, V8 f64→f32 conversion overhead exceeds cache benefit
+
+### Marginal (kept but near zero impact)
+- Precomputed splat index deltas, fast |0 integer division
+- SPLAT_RADIUS 4→3 (density is no longer bottleneck)
