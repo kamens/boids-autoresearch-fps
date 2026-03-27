@@ -172,9 +172,9 @@ function createSimulation(config) {
                         axx += sbvx[j]; ayy += sbvy[j]; ac++;
                         cxx += sbx[j];  cyy += sby[j];  cc++;
                         if (distSq < SEP_DIST_SQ) {
-                            var dist = Math.sqrt(distSq);
-                            sx += dx / dist;
-                            sy += dy / dist;
+                            // Use 1/distSq weighting — direction preserved after normalization
+                            sx += dx / distSq;
+                            sy += dy / distSq;
                             sc++;
                         }
                     }
