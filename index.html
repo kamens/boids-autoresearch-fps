@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Boids</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        html, body { width: 100%; height: 100%; overflow: hidden; background: #000; }
+        canvas { display: block; }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/textmode.js@latest/dist/textmode.umd.js"></script>
+</head>
+<body>
+<script>
+
+// ─── Tuning ─────────────────────────────────────────────
+const FONT_SIZE    = 10;
+const BOID_DENSITY = 0.022;    // boids per grid cell
+const PERCEPTION   = 7;        // neighbor search radius (cells)
+const SEP_DIST     = 2.5;      // separation threshold
+const MAX_SPEED    = 0.25;     // cells per frame
+const MIN_SPEED    = 0.06;     // keep boids moving
+const MAX_FORCE    = 0.045;    // steering force limit
+const EDGE_MARGIN  = 12;       // soft boundary width
+const EDGE_FORCE   = 0.7;     // boundary push strength
+const SPLAT_RADIUS = 4;        // density field spread
+const DENSITY_NORM = 3.0;      // density normalization
+
+const SEP_W   = 1.8;           // separation weight
+const ALI_W   = 1.0;           // alignment weight
+const COH_W   = 1.0;           // cohesion weight
+const MOUSE_R = 18;            // mouse influence radius
+const MOUSE_W = 0.08;          // mouse influence strength
+
+// ─── Color helpers ──────────────────────────────────────
+function hslToRgb(h, s, l) {
+    h = ((h % 360) + 360) % 360;
+    const c = (1 - Math.abs(2 * l - 1)) * s;
+    const x = c * (1 - Math.abs((h / 60) % 2 - 1));
+    const m = l - c / 2;
+    let r, g, b;
+    if      (h < 60)  { r = c; g = x; b = 0; }
+    else if (h < 120) { r = x; g = c; b = 0; }
+    else if (h < 180) { r = 0; g = c; b = x; }
+    else if (h < 240) { r = 0; g = x; b = c; }
+    else if (h < 300) { r = x; g = 0; b = c; }
+    else              { r = c; g = 0; b = x; }
+    return [(r + m) * 255, (g + m) * 255, (b + m) * 255];
+}
+
+function lerp3(a, b, t) {
+    t = Math.max(0, Math.min(1, t));
+    return [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t
+    ];
+}
+
+// Deep-ocean bioluminescence palette
+function densityColor(raw) {
+    const d = Math.min(raw / DENSITY_NORM, 1);
+    const q = d * d; // quadratic for dramatic falloff
+    if (q < 0.25) return lerp3([5, 3, 20],  [18, 8, 60],   q * 4);
+    if (q < 0.50) return lerp3([18, 8, 60],  [0, 55, 105],  (q - 0.25) * 4);
+    if (q < 0.75) return lerp3([0, 55, 105], [0, 140, 175],  (q - 0.50) * 4);
+    return              lerp3([0, 140, 175], [60, 220, 240], (q - 0.75) * 4);
+}
+
+// Brighter variant for shade-character foregrounds
+function densityFg(raw) {
+    return densityColor(raw * 1.6);
+}
+
+// ─── Spatial hash ───────────────────────────────────────
+class SpatialHash {
+    constructor(cellSize) { this.cs = cellSize; this.m = new Map(); }
+    clear() { this.m.clear(); }
+    _k(x, y) {
+        return (Math.floor(x / this.cs) + 5000) * 10000
+             + (Math.floor(y / this.cs) + 5000);
+    }
+    add(x, y, i) {
+        const k = this._k(x, y);
+        let c = this.m.get(k);
+        if (!c) { c = []; this.m.set(k, c); }
+        c.push(i);
+    }
+    near(x, y, r) {
+        const out = [];
+        const cr = Math.ceil(r / this.cs);
+        const cx = Math.floor(x / this.cs);
+        const cy = Math.floor(y / this.cs);
+        for (let dy = -cr; dy <= cr; dy++) {
+            for (let dx = -cr; dx <= cr; dx++) {
+                const c = this.m.get((cx + dx + 5000) * 10000 + (cy + dy + 5000));
+                if (c) for (let i = 0; i < c.length; i++) out.push(c[i]);
+            }
+        }
+        return out;
+    }
+}
+
+// ─── Boid ───────────────────────────────────────────────
+class Boid {
+    constructor(x, y) {
+        this.x = x;
+        this.y = y;
+        const a = Math.random() * Math.PI * 2;
+        this.vx = Math.cos(a) * MAX_SPEED * 0.6;
+        this.vy = Math.sin(a) * MAX_SPEED * 0.6;
+    }
+}
+
+// ─── Init textmode ──────────────────────────────────────
+const tm = textmode.create({
+    width: window.innerWidth,
+    height: window.innerHeight,
+    fontSize: FONT_SIZE,
+    frameRate: 60
+});
+
+let boids = [];
+let hash  = new SpatialHash(PERCEPTION);
+let mouseAttract = true;
+
+function spawn() {
+    const n = Math.floor(tm.grid.cols * tm.grid.rows * BOID_DENSITY);
+    boids = [];
+    for (let i = 0; i < n; i++) {
+        boids.push(new Boid(
+            (Math.random() - 0.5) * tm.grid.cols * 0.8,
+            (Math.random() - 0.5) * tm.grid.rows * 0.8
+        ));
+    }
+}
+
+tm.setup(() => spawn());
+tm.mouseClicked(() => { mouseAttract = !mouseAttract; });
+
+// ─── Main loop ──────────────────────────────────────────
+tm.draw(() => {
+    const cols = tm.grid.cols, rows = tm.grid.rows;
+    const hc = cols / 2, hr = rows / 2;
+
+    tm.background(5, 5, 15);
+
+    // ── Rebuild spatial hash ──
+    hash.clear();
+    for (let i = 0; i < boids.length; i++) {
+        hash.add(boids[i].x, boids[i].y, i);
+    }
+
+    // ── Update boids ──
+    for (let i = 0; i < boids.length; i++) {
+        const b = boids[i];
+
+        let sx = 0, sy = 0, sc = 0;   // separation
+        let ax = 0, ay = 0, ac = 0;   // alignment
+        let cx = 0, cy = 0, cc = 0;   // cohesion
+
+        const neighbors = hash.near(b.x, b.y, PERCEPTION);
+
+        for (let j = 0; j < neighbors.length; j++) {
+            const ni = neighbors[j];
+            if (ni === i) continue;
+            const o = boids[ni];
+            const dx = b.x - o.x;
+            const dy = b.y - o.y;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+            if (dist <= 0 || dist >= PERCEPTION) continue;
+
+            // Alignment: average neighbor velocity
+            ax += o.vx; ay += o.vy; ac++;
+            // Cohesion: average neighbor position
+            cx += o.x;  cy += o.y;  cc++;
+            // Separation: push away from close neighbors
+            if (dist < SEP_DIST) {
+                sx += dx / dist;
+                sy += dy / dist;
+                sc++;
+            }
+        }
+
+        let fx = 0, fy = 0;
+
+        if (sc > 0) {
+            const m = Math.sqrt(sx * sx + sy * sy) || 1;
+            fx += (sx / m * MAX_SPEED - b.vx) * SEP_W;
+            fy += (sy / m * MAX_SPEED - b.vy) * SEP_W;
+        }
+        if (ac > 0) {
+            ax /= ac; ay /= ac;
+            const m = Math.sqrt(ax * ax + ay * ay) || 1;
+            fx += (ax / m * MAX_SPEED - b.vx) * ALI_W;
+            fy += (ay / m * MAX_SPEED - b.vy) * ALI_W;
+        }
+        if (cc > 0) {
+            const dx = cx / cc - b.x;
+            const dy = cy / cc - b.y;
+            const m = Math.sqrt(dx * dx + dy * dy) || 1;
+            fx += (dx / m * MAX_SPEED - b.vx) * COH_W;
+            fy += (dy / m * MAX_SPEED - b.vy) * COH_W;
+        }
+
+        // Clamp flocking force
+        const fmag = Math.sqrt(fx * fx + fy * fy);
+        if (fmag > MAX_FORCE) {
+            fx = fx / fmag * MAX_FORCE;
+            fy = fy / fmag * MAX_FORCE;
+        }
+        b.vx += fx;
+        b.vy += fy;
+
+        // Edge avoidance (separate budget, linear ramp)
+        const el = b.x + hc, er = hc - b.x;
+        const et = b.y + hr, eb = hr - b.y;
+        if (el < EDGE_MARGIN) b.vx += (1 - el / EDGE_MARGIN) * EDGE_FORCE;
+        if (er < EDGE_MARGIN) b.vx -= (1 - er / EDGE_MARGIN) * EDGE_FORCE;
+        if (et < EDGE_MARGIN) b.vy += (1 - et / EDGE_MARGIN) * EDGE_FORCE;
+        if (eb < EDGE_MARGIN) b.vy -= (1 - eb / EDGE_MARGIN) * EDGE_FORCE;
+
+        // Mouse interaction
+        const mx = tm.mouse.x, my = tm.mouse.y;
+        if (mx !== -1) {
+            const dx = mx - b.x, dy = my - b.y;
+            const d = Math.sqrt(dx * dx + dy * dy);
+            if (d > 0 && d < MOUSE_R) {
+                const s = (1 - d / MOUSE_R) * MOUSE_W;
+                const dirX = dx / d, dirY = dy / d;
+                if (mouseAttract) { b.vx += dirX * s; b.vy += dirY * s; }
+                else               { b.vx -= dirX * s; b.vy -= dirY * s; }
+            }
+        }
+
+        // Clamp speed
+        const speed = Math.sqrt(b.vx * b.vx + b.vy * b.vy);
+        if (speed > MAX_SPEED) {
+            b.vx = b.vx / speed * MAX_SPEED;
+            b.vy = b.vy / speed * MAX_SPEED;
+        } else if (speed < MIN_SPEED && speed > 0) {
+            b.vx = b.vx / speed * MIN_SPEED;
+            b.vy = b.vy / speed * MIN_SPEED;
+        }
+
+        // Integrate
+        b.x += b.vx;
+        b.y += b.vy;
+
+        // Hard clamp (failsafe)
+        b.x = Math.max(-hc + 1, Math.min(hc - 1, b.x));
+        b.y = Math.max(-hr + 1, Math.min(hr - 1, b.y));
+    }
+
+    // ── Compute density field ──
+    const density = new Map();
+    for (let i = 0; i < boids.length; i++) {
+        const gx = Math.round(boids[i].x);
+        const gy = Math.round(boids[i].y);
+        for (let dy = -SPLAT_RADIUS; dy <= SPLAT_RADIUS; dy++) {
+            for (let dx = -SPLAT_RADIUS; dx <= SPLAT_RADIUS; dx++) {
+                const dd = Math.sqrt(dx * dx + dy * dy);
+                if (dd > SPLAT_RADIUS) continue;
+                const falloff = 1 - dd / SPLAT_RADIUS;
+                const k = (gx + dx + 5000) * 10000 + (gy + dy + 5000);
+                density.set(k, (density.get(k) || 0) + falloff * falloff);
+            }
+        }
+    }
+
+    // ── Render density field (shade blocks) ──
+    for (const [k, d] of density) {
+        const x = Math.floor(k / 10000) - 5000;
+        const y = (k % 10000) - 5000;
+        if (x < -hc || x >= hc || y < -hr || y >= hr) continue;
+
+        const dn = Math.min(d / DENSITY_NORM, 1);
+        if (dn < 0.02) continue;
+
+        const bg = densityColor(d);
+        const fg = densityFg(d);
+
+        let ch;
+        if      (dn < 0.12) ch = '░';
+        else if (dn < 0.35) ch = '▒';
+        else if (dn < 0.65) ch = '▓';
+        else                 ch = '█';
+
+        tm.push();
+        tm.translate(x, y, 0);
+        tm.cellColor(bg[0], bg[1], bg[2]);
+        tm.charColor(fg[0], fg[1], fg[2]);
+        tm.char(ch);
+        tm.point();
+        tm.pop();
+    }
+
+    // ── Render boid trails ──
+    const fc = tm.frameCount;
+    for (let i = 0; i < boids.length; i++) {
+        const b = boids[i];
+        const gx = Math.round(b.x), gy = Math.round(b.y);
+
+        // Heading color
+        const heading = Math.atan2(b.vy, b.vx);
+        const hue = ((heading / (Math.PI * 2)) * 360 + 360) % 360;
+        const speed = Math.sqrt(b.vx * b.vx + b.vy * b.vy);
+        const pulse = 0.5 + 0.5 * Math.sin(fc * 0.04 + i * 0.3);
+        const bright = 0.52 + 0.2 * (speed / MAX_SPEED) + 0.08 * pulse;
+        const [r, g, bl] = hslToRgb(hue, 0.85, bright);
+
+        // Trail dot (a few cells behind)
+        const tx = Math.round(b.x - b.vx * 4);
+        const ty = Math.round(b.y - b.vy * 4);
+        if (tx !== gx || ty !== gy) {
+            const tdk = (tx + 5000) * 10000 + (ty + 5000);
+            const td = density.get(tdk) || 0;
+            const tbg = densityColor(td);
+            tm.push();
+            tm.translate(tx, ty, 0);
+            tm.char('·');
+            tm.charColor(r * 0.3, g * 0.3, bl * 0.3);
+            tm.cellColor(tbg[0], tbg[1], tbg[2]);
+            tm.point();
+            tm.pop();
+        }
+    }
+
+    // ── Render boids ──
+    for (let i = 0; i < boids.length; i++) {
+        const b = boids[i];
+        const gx = Math.round(b.x), gy = Math.round(b.y);
+
+        const heading = Math.atan2(b.vy, b.vx);
+        const deg = heading * 180 / Math.PI;
+        const hue = ((heading / (Math.PI * 2)) * 360 + 360) % 360;
+        const speed = Math.sqrt(b.vx * b.vx + b.vy * b.vy);
+        const pulse = 0.5 + 0.5 * Math.sin(fc * 0.04 + i * 0.3);
+        const bright = 0.52 + 0.2 * (speed / MAX_SPEED) + 0.08 * pulse;
+        const [r, g, bl] = hslToRgb(hue, 0.85, bright);
+
+        // Density-aware background
+        const dk = (gx + 5000) * 10000 + (gy + 5000);
+        const dd = density.get(dk) || 0;
+        const bg = densityColor(dd);
+
+        tm.push();
+        tm.translate(gx, gy, 0);
+        tm.char('►');
+        tm.charColor(r, g, bl);
+        tm.cellColor(bg[0], bg[1], bg[2]);
+        tm.charRotation(deg);
+        tm.point();
+        tm.pop();
+    }
+});
+
+// ─── Responsive ─────────────────────────────────────────
+tm.windowResized(() => {
+    tm.resizeCanvas(window.innerWidth, window.innerHeight);
+    spawn();
+});
+
+</script>
+</body>
+</html>
