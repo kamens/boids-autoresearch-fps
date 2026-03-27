@@ -2,7 +2,7 @@ var createSimulation = require('./sim.js').createSimulation;
 
 var COLS = 192;
 var ROWS = 108;
-var DENSITY = 2.2;
+var DENSITY = 0.55;
 var SEED = 42;
 var STEPS = 300;
 

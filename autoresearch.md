@@ -3,7 +3,7 @@
 ## Objective
 
 Maximize frames per second for the boids flocking simulation
-at BOID_DENSITY=2.2 (~40K boids) while preserving visual fidelity.
+at BOID_DENSITY=0.55 (~11K boids) while preserving visual fidelity.
 
 ## Metrics
 
