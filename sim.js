@@ -88,6 +88,11 @@ function createSimulation(config) {
     var cellStart = new Int32Array(gTotal + 1);
     var sortedBoids = new Int32Array(N);
     var boidCell = new Int32Array(N);
+    // Sorted copies for cache-friendly neighbor reads
+    var sbx = new Float64Array(N);
+    var sby = new Float64Array(N);
+    var sbvx = new Float64Array(N);
+    var sbvy = new Float64Array(N);
 
     // Flat density grid
     var dCols = cols + SPLAT_RADIUS * 2 + 2;
@@ -131,6 +136,15 @@ function createSimulation(config) {
             cellCount[ci]++;
         }
 
+        // Fill sorted copies for cache-friendly neighbor reads
+        for (var si = 0; si < N; si++) {
+            var oi = sortedBoids[si];
+            sbx[si] = bx[oi];
+            sby[si] = by[oi];
+            sbvx[si] = bvx[oi];
+            sbvy[si] = bvy[oi];
+        }
+
         // Update boids
         for (var i = 0; i < N; i++) {
             var px = bx[i], py = by[i];
@@ -149,21 +163,20 @@ function createSimulation(config) {
                     var start = cellStart[gi];
                     var end = cellStart[gi] + cellCount[gi];
                     for (var j = start; j < end; j++) {
-                        var ni = sortedBoids[j];
-                if (ni === i) continue;
-                var dx = px - bx[ni];
-                var dy = py - by[ni];
-                var distSq = dx * dx + dy * dy;
-                if (distSq <= 0 || distSq >= PERCEPTION_SQ) continue;
+                        if (sortedBoids[j] === i) continue;
+                        var dx = px - sbx[j];
+                        var dy = py - sby[j];
+                        var distSq = dx * dx + dy * dy;
+                        if (distSq <= 0 || distSq >= PERCEPTION_SQ) continue;
 
-                axx += bvx[ni]; ayy += bvy[ni]; ac++;
-                cxx += bx[ni];  cyy += by[ni];  cc++;
-                if (distSq < SEP_DIST_SQ) {
-                    var dist = Math.sqrt(distSq);
-                    sx += dx / dist;
-                    sy += dy / dist;
-                    sc++;
-                }
+                        axx += sbvx[j]; ayy += sbvy[j]; ac++;
+                        cxx += sbx[j];  cyy += sby[j];  cc++;
+                        if (distSq < SEP_DIST_SQ) {
+                            var dist = Math.sqrt(distSq);
+                            sx += dx / dist;
+                            sy += dy / dist;
+                            sc++;
+                        }
                     }
                 }
             }
