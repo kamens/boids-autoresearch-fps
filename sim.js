@@ -104,8 +104,16 @@ function createSimulation(config) {
     }
 
     var hash = new SpatialHash(PERCEPTION, N);
-    var density = new Map();
     var nearBuf = new Int32Array(N);
+
+    // Flat density grid
+    var dCols = cols + SPLAT_RADIUS * 2 + 2;
+    var dRows = rows + SPLAT_RADIUS * 2 + 2;
+    var dOffX = Math.floor(hc) + SPLAT_RADIUS + 1;
+    var dOffY = Math.floor(hr) + SPLAT_RADIUS + 1;
+    var densityGrid = new Float32Array(dCols * dRows);
+    var dirtyCells = new Int32Array(dCols * dRows);
+    var dirtyCount = 0;
 
     function step(mouseX, mouseY, mouseAttract) {
         // Rebuild spatial hash
@@ -225,18 +233,23 @@ function createSimulation(config) {
             by[i] = py;
         }
 
+        // Clear density from previous frame (only dirty cells)
+        for (var d = 0; d < dirtyCount; d++) {
+            densityGrid[dirtyCells[d]] = 0;
+        }
+        dirtyCount = 0;
+
         // Compute density field
-        density = new Map();
         for (var i = 0; i < N; i++) {
-            var gx = (bx[i] + 0.5) | 0;
-            if (bx[i] < 0) gx = (bx[i] - 0.5) | 0;
-            var gy = (by[i] + 0.5) | 0;
-            if (by[i] < 0) gy = (by[i] - 0.5) | 0;
+            var gx = Math.round(bx[i]);
+            var gy = Math.round(by[i]);
+            var baseIdx = (gx + dOffX) * dRows + (gy + dOffY);
             for (var s = 0; s < splatLen; s++) {
-                var ox = gx + splatOffsets[s * 2];
-                var oy = gy + splatOffsets[s * 2 + 1];
-                var k = (ox + 5000) * 10000 + (oy + 5000);
-                density.set(k, (density.get(k) || 0) + splatFalloffs[s]);
+                var idx = baseIdx + splatOffsets[s * 2] * dRows + splatOffsets[s * 2 + 1];
+                if (densityGrid[idx] === 0) {
+                    dirtyCells[dirtyCount++] = idx;
+                }
+                densityGrid[idx] += splatFalloffs[s];
             }
         }
     }
@@ -249,16 +262,20 @@ function createSimulation(config) {
     function getVy(i) { return bvy[i]; }
 
     function getDensityAt(gx, gy) {
-        return density.get((gx + 5000) * 10000 + (gy + 5000)) || 0;
+        var idx = (gx + dOffX) * dRows + (gy + dOffY);
+        if (idx < 0 || idx >= densityGrid.length) return 0;
+        return densityGrid[idx];
     }
 
     function forEachDensity(fn) {
-        for (var entry of density) {
-            var k = entry[0], d = entry[1];
-            var x = Math.floor(k / 10000) - 5000;
-            var y = (k % 10000) - 5000;
+        for (var d = 0; d < dirtyCount; d++) {
+            var idx = dirtyCells[d];
+            var val = densityGrid[idx];
+            if (val <= 0) continue;
+            var x = (idx / dRows | 0) - dOffX;
+            var y = idx % dRows - dOffY;
             if (x >= -hc && x < hc && y >= -hr && y < hr) {
-                fn(x, y, d);
+                fn(x, y, val);
             }
         }
     }
