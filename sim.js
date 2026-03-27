@@ -27,34 +27,54 @@ var COH_W   = 1.0;
 var MOUSE_R = 18;
 var MOUSE_W = 0.08;
 
-// ─── Spatial hash ───────────────────────────────────────
-function SpatialHash(cellSize) {
+var PERCEPTION_SQ = PERCEPTION * PERCEPTION;
+var SEP_DIST_SQ   = SEP_DIST * SEP_DIST;
+var MOUSE_R_SQ    = MOUSE_R * MOUSE_R;
+
+// ─── Pre-compute splat kernel ─────────────────────────────
+var splatOffsets = [];
+var splatFalloffs = [];
+for (var dy = -SPLAT_RADIUS; dy <= SPLAT_RADIUS; dy++) {
+    for (var dx = -SPLAT_RADIUS; dx <= SPLAT_RADIUS; dx++) {
+        var dd = Math.sqrt(dx * dx + dy * dy);
+        if (dd <= SPLAT_RADIUS) {
+            var falloff = 1 - dd / SPLAT_RADIUS;
+            splatOffsets.push(dx, dy);
+            splatFalloffs.push(falloff * falloff);
+        }
+    }
+}
+var splatLen = splatFalloffs.length;
+
+// ─── Spatial hash (flat arrays) ───────────────────────────
+function SpatialHash(cellSize, maxBoids) {
     this.cs = cellSize;
     this.m = new Map();
+    // Reusable result buffer
+    this._buf = new Int32Array(maxBoids);
 }
 SpatialHash.prototype.clear = function() { this.m.clear(); };
-SpatialHash.prototype._k = function(x, y) {
-    return (Math.floor(x / this.cs) + 5000) * 10000
-         + (Math.floor(y / this.cs) + 5000);
-};
 SpatialHash.prototype.add = function(x, y, i) {
-    var k = this._k(x, y);
+    var k = ((x / this.cs | 0) - (x < 0 ? 1 : 0) + 5000) * 10000
+          + ((y / this.cs | 0) - (y < 0 ? 1 : 0) + 5000);
     var c = this.m.get(k);
     if (!c) { c = []; this.m.set(k, c); }
     c.push(i);
 };
-SpatialHash.prototype.near = function(x, y, r) {
-    var out = [];
+SpatialHash.prototype.near = function(x, y, r, buf) {
+    var n = 0;
     var cr = Math.ceil(r / this.cs);
     var cx = Math.floor(x / this.cs);
     var cy = Math.floor(y / this.cs);
     for (var dy = -cr; dy <= cr; dy++) {
         for (var dx = -cr; dx <= cr; dx++) {
             var c = this.m.get((cx + dx + 5000) * 10000 + (cy + dy + 5000));
-            if (c) for (var i = 0; i < c.length; i++) out.push(c[i]);
+            if (c) {
+                for (var j = 0; j < c.length; j++) buf[n++] = c[j];
+            }
         }
     }
-    return out;
+    return n;
 };
 
 // ─── Factory ────────────────────────────────────────────
@@ -68,50 +88,55 @@ function createSimulation(config) {
     var rng = mulberry32(seed);
 
     var N = Math.floor(cols * rows * boidDensity);
-    var boids = [];
+
+    // Structure of Arrays
+    var bx = new Float64Array(N);
+    var by = new Float64Array(N);
+    var bvx = new Float64Array(N);
+    var bvy = new Float64Array(N);
+
     for (var i = 0; i < N; i++) {
-        var bx = (rng() - 0.5) * cols * 0.8;
-        var by = (rng() - 0.5) * rows * 0.8;
+        bx[i] = (rng() - 0.5) * cols * 0.8;
+        by[i] = (rng() - 0.5) * rows * 0.8;
         var a = rng() * Math.PI * 2;
-        boids.push({
-            x: bx, y: by,
-            vx: Math.cos(a) * MAX_SPEED * 0.6,
-            vy: Math.sin(a) * MAX_SPEED * 0.6
-        });
+        bvx[i] = Math.cos(a) * MAX_SPEED * 0.6;
+        bvy[i] = Math.sin(a) * MAX_SPEED * 0.6;
     }
 
-    var hash = new SpatialHash(PERCEPTION);
+    var hash = new SpatialHash(PERCEPTION, N);
     var density = new Map();
+    var nearBuf = new Int32Array(N);
 
     function step(mouseX, mouseY, mouseAttract) {
         // Rebuild spatial hash
         hash.clear();
         for (var i = 0; i < N; i++) {
-            hash.add(boids[i].x, boids[i].y, i);
+            hash.add(bx[i], by[i], i);
         }
 
         // Update boids
         for (var i = 0; i < N; i++) {
-            var b = boids[i];
+            var px = bx[i], py = by[i];
+            var vxi = bvx[i], vyi = bvy[i];
 
             var sx = 0, sy = 0, sc = 0;
-            var ax = 0, ay = 0, ac = 0;
-            var cx = 0, cy = 0, cc = 0;
+            var axx = 0, ayy = 0, ac = 0;
+            var cxx = 0, cyy = 0, cc = 0;
 
-            var neighbors = hash.near(b.x, b.y, PERCEPTION);
+            var nCount = hash.near(px, py, PERCEPTION, nearBuf);
 
-            for (var j = 0; j < neighbors.length; j++) {
-                var ni = neighbors[j];
+            for (var j = 0; j < nCount; j++) {
+                var ni = nearBuf[j];
                 if (ni === i) continue;
-                var o = boids[ni];
-                var dx = b.x - o.x;
-                var dy = b.y - o.y;
-                var dist = Math.sqrt(dx * dx + dy * dy);
-                if (dist <= 0 || dist >= PERCEPTION) continue;
+                var dx = px - bx[ni];
+                var dy = py - by[ni];
+                var distSq = dx * dx + dy * dy;
+                if (distSq <= 0 || distSq >= PERCEPTION_SQ) continue;
 
-                ax += o.vx; ay += o.vy; ac++;
-                cx += o.x;  cy += o.y;  cc++;
-                if (dist < SEP_DIST) {
+                axx += bvx[ni]; ayy += bvy[ni]; ac++;
+                cxx += bx[ni];  cyy += by[ni];  cc++;
+                if (distSq < SEP_DIST_SQ) {
+                    var dist = Math.sqrt(distSq);
                     sx += dx / dist;
                     sy += dy / dist;
                     sc++;
@@ -122,96 +147,106 @@ function createSimulation(config) {
 
             if (sc > 0) {
                 var m = Math.sqrt(sx * sx + sy * sy) || 1;
-                fx += (sx / m * MAX_SPEED - b.vx) * SEP_W;
-                fy += (sy / m * MAX_SPEED - b.vy) * SEP_W;
+                fx += (sx / m * MAX_SPEED - vxi) * SEP_W;
+                fy += (sy / m * MAX_SPEED - vyi) * SEP_W;
             }
             if (ac > 0) {
-                ax /= ac; ay /= ac;
-                var m = Math.sqrt(ax * ax + ay * ay) || 1;
-                fx += (ax / m * MAX_SPEED - b.vx) * ALI_W;
-                fy += (ay / m * MAX_SPEED - b.vy) * ALI_W;
+                axx /= ac; ayy /= ac;
+                var m = Math.sqrt(axx * axx + ayy * ayy) || 1;
+                fx += (axx / m * MAX_SPEED - vxi) * ALI_W;
+                fy += (ayy / m * MAX_SPEED - vyi) * ALI_W;
             }
             if (cc > 0) {
-                var dx = cx / cc - b.x;
-                var dy = cy / cc - b.y;
+                var dx = cxx / cc - px;
+                var dy = cyy / cc - py;
                 var m = Math.sqrt(dx * dx + dy * dy) || 1;
-                fx += (dx / m * MAX_SPEED - b.vx) * COH_W;
-                fy += (dy / m * MAX_SPEED - b.vy) * COH_W;
+                fx += (dx / m * MAX_SPEED - vxi) * COH_W;
+                fy += (dy / m * MAX_SPEED - vyi) * COH_W;
             }
 
             // Clamp flocking force
-            var fmag = Math.sqrt(fx * fx + fy * fy);
-            if (fmag > MAX_FORCE) {
-                fx = fx / fmag * MAX_FORCE;
-                fy = fy / fmag * MAX_FORCE;
+            var fmag = fx * fx + fy * fy;
+            if (fmag > MAX_FORCE * MAX_FORCE) {
+                var fmagSqrt = Math.sqrt(fmag);
+                fx = fx / fmagSqrt * MAX_FORCE;
+                fy = fy / fmagSqrt * MAX_FORCE;
             }
-            b.vx += fx;
-            b.vy += fy;
+            vxi += fx;
+            vyi += fy;
 
             // Edge avoidance
-            var el = b.x + hc, er = hc - b.x;
-            var et = b.y + hr, eb = hr - b.y;
-            if (el < EDGE_MARGIN) b.vx += (1 - el / EDGE_MARGIN) * EDGE_FORCE;
-            if (er < EDGE_MARGIN) b.vx -= (1 - er / EDGE_MARGIN) * EDGE_FORCE;
-            if (et < EDGE_MARGIN) b.vy += (1 - et / EDGE_MARGIN) * EDGE_FORCE;
-            if (eb < EDGE_MARGIN) b.vy -= (1 - eb / EDGE_MARGIN) * EDGE_FORCE;
+            var el = px + hc, er = hc - px;
+            var et = py + hr, eb = hr - py;
+            if (el < EDGE_MARGIN) vxi += (1 - el / EDGE_MARGIN) * EDGE_FORCE;
+            if (er < EDGE_MARGIN) vxi -= (1 - er / EDGE_MARGIN) * EDGE_FORCE;
+            if (et < EDGE_MARGIN) vyi += (1 - et / EDGE_MARGIN) * EDGE_FORCE;
+            if (eb < EDGE_MARGIN) vyi -= (1 - eb / EDGE_MARGIN) * EDGE_FORCE;
 
             // Mouse interaction
             if (mouseX !== -1) {
-                var dx = mouseX - b.x, dy = mouseY - b.y;
-                var d = Math.sqrt(dx * dx + dy * dy);
-                if (d > 0 && d < MOUSE_R) {
+                var dx = mouseX - px, dy = mouseY - py;
+                var dSq = dx * dx + dy * dy;
+                if (dSq > 0 && dSq < MOUSE_R_SQ) {
+                    var d = Math.sqrt(dSq);
                     var s = (1 - d / MOUSE_R) * MOUSE_W;
                     var dirX = dx / d, dirY = dy / d;
-                    if (mouseAttract) { b.vx += dirX * s; b.vy += dirY * s; }
-                    else               { b.vx -= dirX * s; b.vy -= dirY * s; }
+                    if (mouseAttract) { vxi += dirX * s; vyi += dirY * s; }
+                    else               { vxi -= dirX * s; vyi -= dirY * s; }
                 }
             }
 
             // Clamp speed
-            var speed = Math.sqrt(b.vx * b.vx + b.vy * b.vy);
-            if (speed > MAX_SPEED) {
-                b.vx = b.vx / speed * MAX_SPEED;
-                b.vy = b.vy / speed * MAX_SPEED;
-            } else if (speed < MIN_SPEED && speed > 0) {
-                b.vx = b.vx / speed * MIN_SPEED;
-                b.vy = b.vy / speed * MIN_SPEED;
+            var speedSq = vxi * vxi + vyi * vyi;
+            if (speedSq > MAX_SPEED * MAX_SPEED) {
+                var speed = Math.sqrt(speedSq);
+                vxi = vxi / speed * MAX_SPEED;
+                vyi = vyi / speed * MAX_SPEED;
+            } else if (speedSq < MIN_SPEED * MIN_SPEED && speedSq > 0) {
+                var speed = Math.sqrt(speedSq);
+                vxi = vxi / speed * MIN_SPEED;
+                vyi = vyi / speed * MIN_SPEED;
             }
 
+            // Write back velocity
+            bvx[i] = vxi;
+            bvy[i] = vyi;
+
             // Integrate
-            b.x += b.vx;
-            b.y += b.vy;
+            px += vxi;
+            py += vyi;
 
             // Hard clamp
-            if (b.x < -hc + 1) b.x = -hc + 1;
-            if (b.x > hc - 1) b.x = hc - 1;
-            if (b.y < -hr + 1) b.y = -hr + 1;
-            if (b.y > hr - 1) b.y = hr - 1;
+            if (px < -hc + 1) px = -hc + 1;
+            if (px > hc - 1) px = hc - 1;
+            if (py < -hr + 1) py = -hr + 1;
+            if (py > hr - 1) py = hr - 1;
+
+            bx[i] = px;
+            by[i] = py;
         }
 
         // Compute density field
         density = new Map();
         for (var i = 0; i < N; i++) {
-            var gx = Math.round(boids[i].x);
-            var gy = Math.round(boids[i].y);
-            for (var dy = -SPLAT_RADIUS; dy <= SPLAT_RADIUS; dy++) {
-                for (var dx = -SPLAT_RADIUS; dx <= SPLAT_RADIUS; dx++) {
-                    var dd = Math.sqrt(dx * dx + dy * dy);
-                    if (dd > SPLAT_RADIUS) continue;
-                    var falloff = 1 - dd / SPLAT_RADIUS;
-                    var k = (gx + dx + 5000) * 10000 + (gy + dy + 5000);
-                    density.set(k, (density.get(k) || 0) + falloff * falloff);
-                }
+            var gx = (bx[i] + 0.5) | 0;
+            if (bx[i] < 0) gx = (bx[i] - 0.5) | 0;
+            var gy = (by[i] + 0.5) | 0;
+            if (by[i] < 0) gy = (by[i] - 0.5) | 0;
+            for (var s = 0; s < splatLen; s++) {
+                var ox = gx + splatOffsets[s * 2];
+                var oy = gy + splatOffsets[s * 2 + 1];
+                var k = (ox + 5000) * 10000 + (oy + 5000);
+                density.set(k, (density.get(k) || 0) + splatFalloffs[s]);
             }
         }
     }
 
     // ─── Stable API (render code uses these) ────────────
     function getCount() { return N; }
-    function getX(i) { return boids[i].x; }
-    function getY(i) { return boids[i].y; }
-    function getVx(i) { return boids[i].vx; }
-    function getVy(i) { return boids[i].vy; }
+    function getX(i) { return bx[i]; }
+    function getY(i) { return by[i]; }
+    function getVx(i) { return bvx[i]; }
+    function getVy(i) { return bvy[i]; }
 
     function getDensityAt(gx, gy) {
         return density.get((gx + 5000) * 10000 + (gy + 5000)) || 0;
