@@ -46,36 +46,9 @@ for (var dy = -SPLAT_RADIUS; dy <= SPLAT_RADIUS; dy++) {
 }
 var splatLen = splatFalloffs.length;
 
-// ─── Spatial hash (flat arrays) ───────────────────────────
-function SpatialHash(cellSize, maxBoids) {
-    this.cs = cellSize;
-    this.m = new Map();
-    // Reusable result buffer
-    this._buf = new Int32Array(maxBoids);
-}
-SpatialHash.prototype.clear = function() { this.m.clear(); };
-SpatialHash.prototype.add = function(x, y, i) {
-    var k = ((x / this.cs | 0) - (x < 0 ? 1 : 0) + 5000) * 10000
-          + ((y / this.cs | 0) - (y < 0 ? 1 : 0) + 5000);
-    var c = this.m.get(k);
-    if (!c) { c = []; this.m.set(k, c); }
-    c.push(i);
-};
-SpatialHash.prototype.near = function(x, y, r, buf) {
-    var n = 0;
-    var cr = Math.ceil(r / this.cs);
-    var cx = Math.floor(x / this.cs);
-    var cy = Math.floor(y / this.cs);
-    for (var dy = -cr; dy <= cr; dy++) {
-        for (var dx = -cr; dx <= cr; dx++) {
-            var c = this.m.get((cx + dx + 5000) * 10000 + (cy + dy + 5000));
-            if (c) {
-                for (var j = 0; j < c.length; j++) buf[n++] = c[j];
-            }
-        }
-    }
-    return n;
-};
+// ─── Flat grid spatial hash ───────────────────────────────
+// Uses counting sort: count per cell → prefix sum → scatter boids into flat array.
+// near() reads contiguous slices — no Map, no allocation.
 
 // ─── Factory ────────────────────────────────────────────
 function createSimulation(config) {
@@ -103,8 +76,16 @@ function createSimulation(config) {
         bvy[i] = Math.sin(a) * MAX_SPEED * 0.6;
     }
 
-    var hash = new SpatialHash(PERCEPTION, N);
-    var nearBuf = new Int32Array(N);
+    // Flat grid spatial hash
+    var gCols = Math.ceil(cols / PERCEPTION) + 2;
+    var gRows = Math.ceil(rows / PERCEPTION) + 2;
+    var gOffX = Math.ceil(hc / PERCEPTION) + 1;
+    var gOffY = Math.ceil(hr / PERCEPTION) + 1;
+    var gTotal = gCols * gRows;
+    var cellCount = new Int32Array(gTotal + 1); // +1 for prefix sum
+    var cellStart = new Int32Array(gTotal + 1);
+    var sortedBoids = new Int32Array(N);
+    var boidCell = new Int32Array(N);
 
     // Flat density grid
     var dCols = cols + SPLAT_RADIUS * 2 + 2;
@@ -116,10 +97,27 @@ function createSimulation(config) {
     var dirtyCount = 0;
 
     function step(mouseX, mouseY, mouseAttract) {
-        // Rebuild spatial hash
-        hash.clear();
+        // Rebuild spatial hash via counting sort
+        // 1. Count boids per cell
+        for (var g = 0; g < gTotal; g++) cellCount[g] = 0;
         for (var i = 0; i < N; i++) {
-            hash.add(bx[i], by[i], i);
+            var cx = (Math.floor(bx[i] / PERCEPTION) + gOffX) | 0;
+            var cy = (Math.floor(by[i] / PERCEPTION) + gOffY) | 0;
+            var ci = cx * gRows + cy;
+            boidCell[i] = ci;
+            cellCount[ci]++;
+        }
+        // 2. Prefix sum
+        cellStart[0] = 0;
+        for (var g = 0; g < gTotal; g++) {
+            cellStart[g + 1] = cellStart[g] + cellCount[g];
+        }
+        // 3. Scatter
+        for (var g = 0; g < gTotal; g++) cellCount[g] = 0;
+        for (var i = 0; i < N; i++) {
+            var ci = boidCell[i];
+            sortedBoids[cellStart[ci] + cellCount[ci]] = i;
+            cellCount[ci]++;
         }
 
         // Update boids
@@ -131,10 +129,16 @@ function createSimulation(config) {
             var axx = 0, ayy = 0, ac = 0;
             var cxx = 0, cyy = 0, cc = 0;
 
-            var nCount = hash.near(px, py, PERCEPTION, nearBuf);
-
-            for (var j = 0; j < nCount; j++) {
-                var ni = nearBuf[j];
+            // Query neighbors from grid
+            var qcx = (Math.floor(px / PERCEPTION) + gOffX) | 0;
+            var qcy = (Math.floor(py / PERCEPTION) + gOffY) | 0;
+            for (var gdy = -1; gdy <= 1; gdy++) {
+                for (var gdx = -1; gdx <= 1; gdx++) {
+                    var gi = (qcx + gdx) * gRows + (qcy + gdy);
+                    var start = cellStart[gi];
+                    var end = cellStart[gi] + cellCount[gi];
+                    for (var j = start; j < end; j++) {
+                        var ni = sortedBoids[j];
                 if (ni === i) continue;
                 var dx = px - bx[ni];
                 var dy = py - by[ni];
@@ -148,6 +152,8 @@ function createSimulation(config) {
                     sx += dx / dist;
                     sy += dy / dist;
                     sc++;
+                }
+                    }
                 }
             }
 
