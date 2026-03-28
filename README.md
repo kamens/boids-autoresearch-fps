@@ -1,4 +1,8 @@
-# Boids
+# boids autoresearch fps experiment
+
+Toy experiment for optimizing boids simulation performance with autoresearch loop in Claude Code.
+
+## boids
 
 Textmode flocking simulation — 8K+ boids rendered as colored ASCII art in the browser using [textmode.js](https://textmode.art).
 
