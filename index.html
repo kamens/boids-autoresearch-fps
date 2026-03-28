@@ -17,7 +17,7 @@
 
 // ─── Rendering constants ────────────────────────────────
 var FONT_SIZE    = 10;
-var BOID_DENSITY = 0.55;
+var BOID_DENSITY = 0.4;
 
 // ─── Color helpers ──────────────────────────────────────
 function hslToRgb(h, s, l) {
@@ -62,7 +62,7 @@ var tm = textmode.create({
     width: window.innerWidth,
     height: window.innerHeight,
     fontSize: FONT_SIZE,
-    frameRate: 60
+    frameRate: 120
 });
 
 var sim = null;
